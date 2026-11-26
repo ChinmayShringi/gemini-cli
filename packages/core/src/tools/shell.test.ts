@@ -1717,6 +1717,42 @@ EOF`;
       expect(details.additionalPermissions.fileSystem.read).toContain(user3Dir);
     });
 
+    it('should NOT run sandbox denial detection when exitCode is null and nothing failed', async () => {
+      const sandboxManager = {
+        parseDenials: vi.fn().mockReturnValue({
+          network: true,
+          filePaths: [],
+        }),
+        prepareCommand: vi.fn(),
+        isKnownSafeCommand: vi.fn(),
+        isDangerousCommand: vi.fn(),
+      } as unknown as SandboxManager;
+      mockSandboxManager = sandboxManager;
+
+      const invocation = shellTool.build({ command: 'curl localhost:1' });
+      const promise = invocation.execute({ abortSignal: mockAbortSignal });
+
+      resolveExecutionPromise({
+        exitCode: null,
+        output: 'curl: (7) Failed to connect: Connection refused',
+        executionMethod: 'child_process',
+        signal: null,
+        error: null,
+        aborted: false,
+        pid: 12345,
+        rawOutput: Buffer.from(
+          'curl: (7) Failed to connect: Connection refused',
+        ),
+      });
+
+      const result = await promise;
+
+      expect(sandboxManager.parseDenials).not.toHaveBeenCalled();
+      expect(result.error?.type).not.toBe(
+        ToolErrorType.SANDBOX_EXPANSION_REQUIRED,
+      );
+    });
+
     it('should proactively suggest expansion for npm install in confirmation', async () => {
       const homeDir = path.join(tempRootDir, 'home');
       fs.mkdirSync(homeDir);
