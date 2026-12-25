@@ -27,7 +27,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import toml from '@iarna/toml';
 import { z, type ZodError } from 'zod';
-import { isNodeError } from '../utils/errors.js';
+import { getErrorMessage, isNodeError } from '../utils/errors.js';
 import { MCP_TOOL_PREFIX, formatMcpToolName } from '../tools/mcp-tool.js';
 
 /**
@@ -176,10 +176,13 @@ export interface PolicyFile {
  * Reads policy files from a directory or a single file.
  *
  * @param policyPath Path to a directory or a .toml file.
+ * @param onReadError If given, symlinks in the directory are followed too, and
+ * a file that cannot be read is passed to this function and skipped.
  * @returns Array of PolicyFile objects.
  */
 export async function readPolicyFiles(
   policyPath: string,
+  onReadError?: (filePath: string, error: unknown) => void,
 ): Promise<PolicyFile[]> {
   let filesToLoad: string[] = [];
   let baseDir = '';
@@ -190,7 +193,11 @@ export async function readPolicyFiles(
       baseDir = policyPath;
       const dirEntries = await fs.readdir(policyPath, { withFileTypes: true });
       filesToLoad = dirEntries
-        .filter((entry) => entry.isFile() && entry.name.endsWith('.toml'))
+        .filter(
+          (entry) =>
+            (entry.isFile() || (onReadError && entry.isSymbolicLink())) &&
+            entry.name.endsWith('.toml'),
+        )
         .map((entry) => entry.name);
     } else if (stats.isFile() && policyPath.endsWith('.toml')) {
       baseDir = path.dirname(policyPath);
@@ -206,8 +213,13 @@ export async function readPolicyFiles(
   const results: PolicyFile[] = [];
   for (const file of filesToLoad) {
     const filePath = path.join(baseDir, file);
-    const content = await fs.readFile(filePath, 'utf-8');
-    results.push({ path: filePath, content });
+    try {
+      const content = await fs.readFile(filePath, 'utf-8');
+      results.push({ path: filePath, content });
+    } catch (e) {
+      if (!onReadError) throw e;
+      onReadError(filePath, e);
+    }
   }
   return results;
 }
@@ -355,9 +367,22 @@ export async function loadPoliciesFromToml(
     const tierName = getTierName(tier);
 
     let policyFiles: PolicyFile[] = [];
+    const onReadError = (filePath: string, e: unknown) =>
+      errors.push({
+        filePath,
+        fileName: path.basename(filePath),
+        tier: tierName,
+        errorType: 'file_read',
+        message: 'Failed to read policy file',
+        details: getErrorMessage(e),
+      });
 
     try {
-      policyFiles = await readPolicyFiles(p);
+      // Only the user's own policy directory is trusted to contain symlinks.
+      policyFiles = await readPolicyFiles(
+        p,
+        tierName === 'user' ? onReadError : undefined,
+      );
     } catch (e) {
       errors.push({
         filePath: p,

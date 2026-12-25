@@ -979,6 +979,52 @@ priority = 100
     });
   });
 
+  describe.skipIf(process.platform === 'win32')('Symlinked files', () => {
+    const DENY_RULE =
+      '[[rule]]\ntoolName = "glob"\ndecision = "deny"\npriority = 100\n';
+    let policyDir: string;
+
+    beforeEach(async () => {
+      policyDir = path.join(tempDir, 'policies');
+      await fs.mkdir(policyDir);
+      await fs.writeFile(path.join(tempDir, 'dotfile.toml'), DENY_RULE);
+      await fs.symlink('../dotfile.toml', path.join(policyDir, 'link.toml'));
+    });
+
+    it('should load symlinked files in a user policy directory', async () => {
+      const result = await loadPoliciesFromToml([policyDir], () => 4);
+
+      expect(result.errors).toEqual([]);
+      expect(result.rules).toEqual([
+        expect.objectContaining({
+          toolName: 'glob',
+          decision: PolicyDecision.DENY,
+          source: 'User: link.toml',
+        }),
+      ]);
+    });
+
+    it('should report a broken symlink and load the other files', async () => {
+      await fs.symlink('missing.toml', path.join(policyDir, 'broken.toml'));
+
+      const result = await loadPoliciesFromToml([policyDir], () => 4);
+
+      expect(result.rules).toHaveLength(1);
+      expect(result.errors).toEqual([
+        expect.objectContaining({
+          fileName: 'broken.toml',
+          errorType: 'file_read',
+        }),
+      ]);
+    });
+
+    it.each([2, 3, 5])('should ignore symlinks in tier %i', async (tier) => {
+      const result = await loadPoliciesFromToml([policyDir], () => tier);
+
+      expect(result).toEqual({ rules: [], checkers: [], errors: [] });
+    });
+  });
+
   describe('Tool name validation', () => {
     it('should warn for unrecognized tool names with suggestions', async () => {
       const result = await runLoadPoliciesFromToml(`
